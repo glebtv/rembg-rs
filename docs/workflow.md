@@ -2,7 +2,7 @@
 
 ## Approach Used
 
-1. Inspected the current `rembg-rs` implementation, the Python `/data/rembg` UI, and Krasichka's WebDriver and API-key patterns.
+1. Inspected the current `rembg-rs` implementation, the Python `/a/ref/rembg` UI, and Krasichka's WebDriver and API-key patterns.
 2. Reproduced the npm dependency resolution failure and migrated the entire web build to Tailwind CSS 4.
 3. Built the Rust and TypeScript projects to expose API, type, and runtime mismatches.
 4. Traced the model-loading hang with `strace`, identified the absent dynamic ONNX Runtime library, and added a fail-fast runtime probe.
