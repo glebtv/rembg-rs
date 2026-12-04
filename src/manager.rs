@@ -1,7 +1,6 @@
 use crate::error::RembgError;
 use ndarray::Array;
 use ort::{
-    environment::Environment,
     ep,
     session::{
         Session,
@@ -11,7 +10,47 @@ use ort::{
     value::ValueType,
 };
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+
+/// The CUDA execution provider is loaded by the ONNX Runtime at run time, and
+/// the runtime resolves its cuDNN symbols against the libraries already in
+/// the process. Not every build of the provider lists cuDNN as a dependency
+/// (Arch's `onnxruntime-cuda` does not), so cuDNN is opened here, globally,
+/// first; without it the provider fails to load with `undefined symbol:
+/// cudnn…` and every model silently runs on the CPU. The handles are kept
+/// for the life of the process.
+static CUDNN: OnceLock<Mutex<Vec<libloading::Library>>> = OnceLock::new();
+
+fn expose_cudnn() {
+    #[cfg(target_os = "linux")]
+    {
+        let handles = CUDNN.get_or_init(|| Mutex::new(Vec::new()));
+        if !handles.lock().map(|h| h.is_empty()).unwrap_or(true) {
+            return;
+        }
+        for name in ["libcudnn.so.9", "libcudnn.so.8", "libcudnn.so"] {
+            let opened = unsafe {
+                libloading::os::unix::Library::open(
+                    Some(name),
+                    libloading::os::unix::RTLD_LAZY | libloading::os::unix::RTLD_GLOBAL,
+                )
+            };
+            match opened {
+                Ok(library) => {
+                    tracing::info!(%name, "cuDNN loaded; the CUDA provider can resolve its symbols");
+                    handles.lock().map(|mut h| h.push(library.into())).ok();
+                    return;
+                }
+                Err(error) => {
+                    tracing::debug!(%name, %error, "cuDNN not loaded from this name");
+                }
+            }
+        }
+        tracing::warn!(
+            "cuDNN not found; the CUDA provider may fail to load and models may run on the CPU"
+        );
+    }
+}
 
 pub struct ModelManager {
     session: Session,
@@ -28,11 +67,13 @@ impl ModelManager {
         if !model_path.is_file() {
             return Err(RembgError::ModelNotFound(model_path.display().to_string()));
         }
-        let environment = onnx_environment()?;
+        ensure_onnxruntime_available()?;
 
         // Create session with model file (uses memory mapping)
-        let mut session_builder =
-            SessionBuilder::new(environment).map_err(RembgError::OnnxError)?;
+        let mut session_builder = SessionBuilder::new().map_err(RembgError::OnnxError)?;
+        session_builder = session_builder
+            .with_execution_providers([ep::CUDA::default().build(), ep::CPU::default().build()])
+            .map_err(|e| RembgError::OnnxError(e.into()))?;
         session_builder = session_builder
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| RembgError::OnnxError(e.into()))?;
@@ -133,30 +174,6 @@ impl ModelManager {
     }
 }
 
-/// Create (once) and return the process-wide ONNX Runtime environment.
-///
-/// `ort` 2.0.0-rc.14 requires an [`Environment`] to build sessions, and the
-/// environment carries the execution-provider registration. ONNX Runtime
-/// recommends a single environment per process, so it is cached and reused when
-/// the active model is swapped.
-fn onnx_environment() -> Result<&'static Environment, RembgError> {
-    static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
-
-    if let Some(environment) = ENVIRONMENT.get() {
-        return Ok(environment);
-    }
-
-    ensure_onnxruntime_available()?;
-
-    let environment = ort::init()
-        .with_name("rembg-rs")
-        .with_execution_providers([ep::CUDA::default().build(), ep::CPU::default().build()])
-        .build()
-        .map_err(RembgError::OnnxError)?;
-
-    Ok(ENVIRONMENT.get_or_init(|| environment))
-}
-
 fn ensure_onnxruntime_available() -> Result<(), RembgError> {
     let library = std::env::var_os("ORT_DYLIB_PATH")
         .map(PathBuf::from)
@@ -172,7 +189,10 @@ fn ensure_onnxruntime_available() -> Result<(), RembgError> {
                 library.display(),
                 error
             ))
-        })
+        })?;
+
+    expose_cudnn();
+    Ok(())
 }
 
 fn dynamic_input_dimensions(model_path: &Path) -> (u32, u32) {
