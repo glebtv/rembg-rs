@@ -337,11 +337,7 @@ fn detect_contract(session: &Session) -> Contract {
             _ => None,
         })
         .filter(|(width, height)| *width > 0 && *height > 0);
-    let kind = match fixed {
-        Some(_) if float_input => ModelKind::SquareFixed,
-        Some(_) => ModelKind::PipelineU8,
-        None => ModelKind::Dynamic,
-    };
+    let kind = model_kind(float_input, fixed);
     Contract {
         kind,
         float_input,
@@ -401,14 +397,39 @@ fn mask_chw_u8(mask: &GrayImage, invert: bool) -> (Vec<usize>, Vec<u8>) {
     )
 }
 
+/// The runner of a model: the dtype decides before the shape does.
+///
+/// MI-GAN is a `u8` pipeline with dynamic shapes; deciding by the shape alone
+/// sent it down the `f32` path, and ONNX Runtime refused the tensor. The
+/// dynamic LaMa is `f32`, so its dynamic shape still picks [`ModelKind::Dynamic`].
+fn model_kind(float_input: bool, fixed: Option<(i64, i64)>) -> ModelKind {
+    if !float_input {
+        ModelKind::PipelineU8
+    } else if fixed.is_some() {
+        ModelKind::SquareFixed
+    } else {
+        ModelKind::Dynamic
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::next_multiple;
+    use super::{ModelKind, model_kind, next_multiple};
 
     #[test]
     fn the_padding_rounds_up_to_the_multiple() {
         assert_eq!(next_multiple(64, 64), 64);
         assert_eq!(next_multiple(65, 64), 128);
         assert_eq!(next_multiple(1, 64), 64);
+    }
+
+    #[test]
+    fn the_dtype_decides_the_runner_before_the_shape() {
+        // MI-GAN: u8 inputs, dynamic shapes — it is still the u8 pipeline.
+        assert_eq!(model_kind(false, None), ModelKind::PipelineU8);
+        assert_eq!(model_kind(false, Some((512, 512))), ModelKind::PipelineU8);
+        // LaMa: f32, fixed square and dynamic shapes.
+        assert_eq!(model_kind(true, Some((512, 512))), ModelKind::SquareFixed);
+        assert_eq!(model_kind(true, None), ModelKind::Dynamic);
     }
 }
