@@ -25,7 +25,7 @@ use std::time::Instant;
 use image::{GrayImage, RgbImage};
 
 use crate::error::RembgError;
-use crate::inpaint::fill::{hint_band, page_ink, plane_fit_fill, post_process, refine_flat};
+use crate::inpaint::fill::{page_ink, plane_fit_fill, post_process, refine_flat};
 use crate::inpaint::hints::Hints;
 use crate::inpaint::masks::{MaskMode, build_mask};
 use crate::inpaint::model::InpaintModel;
@@ -153,7 +153,6 @@ fn run_pass(
     quality: Quality,
 ) -> Result<(RgbImage, usize), RembgError> {
     let (width, height) = image.dimensions();
-    let band = hint_band(width, height, lines);
     let ink = page_ink(image, lines);
     let mut result = out.clone();
     let mut calls = 0usize;
@@ -204,10 +203,12 @@ fn run_pass(
                 }
             }
         }
+        // Остатки чистятся только внутри маски: за её пределами страница
+        // остаётся исходной, пиксель в пиксель.
         refine_flat(
             &patched,
             &window_mask,
-            &band,
+            mask,
             &mut result,
             (x, y, window_width, window_height),
         );
