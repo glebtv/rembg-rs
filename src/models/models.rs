@@ -19,6 +19,10 @@ pub const SUPPORTED_MODELS: &[&str] = &[
     "birefnet-hrsod",
     "birefnet-cod",
     "birefnet-massive",
+    // The text removal task: the same sidecar, asked to erase a masked
+    // region instead of cutting out a foreground.
+    "lama",
+    "migan",
 ];
 
 /// All available models with their download URLs and checksums
@@ -143,6 +147,22 @@ pub const ALL_MODELS: &[ModelDef] = &[
         checksum: "33e726a2136a3d59eb0fdf613e31e3e9",
         description: "BiRefNet Massive - Large-scale trained model",
     },
+    ModelDef {
+        name: "lama",
+        filename: "lama_fp32.onnx",
+        url: "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+        checksum_type: ChecksumType::Sha256,
+        checksum: "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+        description: "LaMa - Large-mask inpainting, erases the text under a mask (Apache-2.0)",
+    },
+    ModelDef {
+        name: "migan",
+        filename: "migan_pipeline_v2.onnx",
+        url: "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
+        checksum_type: ChecksumType::Sha256,
+        checksum: "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b",
+        description: "MI-GAN - small inpainting pipeline for text removal (MIT)",
+    },
 ];
 
 /// Model definition
@@ -190,5 +210,46 @@ impl ModelDef {
         } else {
             format!("{} B", bytes)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALL_MODELS, ModelDef, SUPPORTED_MODELS};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_supported_model_has_a_definition() {
+        for name in SUPPORTED_MODELS {
+            assert!(
+                ModelDef::by_name(name).is_some(),
+                "the model {name} is supported but has no download definition"
+            );
+        }
+        for model in ALL_MODELS {
+            assert!(
+                SUPPORTED_MODELS.contains(&model.name),
+                "the model {} has a definition but is not listed as supported",
+                model.name
+            );
+        }
+    }
+
+    #[test]
+    fn names_and_files_are_unique() {
+        let names: BTreeSet<_> = ALL_MODELS.iter().map(|model| model.name).collect();
+        let files: BTreeSet<_> = ALL_MODELS.iter().map(|model| model.filename).collect();
+        assert_eq!(names.len(), ALL_MODELS.len(), "duplicate model names");
+        assert_eq!(files.len(), ALL_MODELS.len(), "duplicate model files");
+    }
+
+    #[test]
+    fn the_text_removal_weights_are_downloadable() {
+        let lama = ModelDef::by_name("lama").expect("LaMa");
+        assert_eq!(lama.filename, "lama_fp32.onnx");
+        assert!(lama.url.starts_with("https://"));
+        let migan = ModelDef::by_name("migan").expect("MI-GAN");
+        assert_eq!(migan.filename, "migan_pipeline_v2.onnx");
+        assert!(migan.url.starts_with("https://"));
     }
 }

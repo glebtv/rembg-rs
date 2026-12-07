@@ -2,11 +2,14 @@
 
 Status: **implemented (2026-12-07)** — the slices R1–R9 are in the tree:
 `src/inpaint/` (hints, masks, windows, fill, model), `POST /api/erase-text`
-with `--inpaint-model`, the CLI `erase-text`, and the model entries. Two
-defects found by the end-to-end run and fixed: the composite used the line
-band instead of the mask (pixels outside the mask changed), and the windows
-were built from the line box, which the recogniser sometimes returns narrower
-than the characters themselves. Research: [`docs/text-removal.md`](../text-removal.md)
+with `--inpaint-model`, the CLI `erase-text`, and the model entries
+(`lama`, `migan` with sha256 in `src/models/models.rs`). Three defects found
+by the end-to-end run and fixed: the composite used the line band instead of
+the mask (pixels outside the mask changed), the windows were built from the
+line box, which the recogniser sometimes returns narrower than the characters
+themselves, and the runner was chosen by shape before dtype, so MI-GAN — a
+`u8` pipeline with dynamic shapes — was sent down the `f32` path and ONNX
+Runtime refused the tensor. Research: [`docs/text-removal.md`](../text-removal.md)
 (identical copies: `/b/_ocr/text-removal.md`,
 `/a/rspoint/docs/research/text-removal.md`). Probe that produced every number:
 `/b/_ocr/text-removal/probe/` (Rust, `ort` rc.12 — the binding this crate pins).
