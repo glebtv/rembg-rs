@@ -10,7 +10,7 @@ pub fn compress_png(image: &DynamicImage) -> Result<Vec<u8>, RembgError> {
     // 2) Подготовить Vec<imagequant::RGBA>
     let raw = rgba.as_raw(); // &[u8] RGBA
     let mut pixels = Vec::with_capacity((w * h) as usize);
-    for px in raw.chunks_exact(4) {
+    for px in raw.as_chunks::<4>().0 {
         pixels.push(imagequant::RGBA {
             r: px[0],
             g: px[1],

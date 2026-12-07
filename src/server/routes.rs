@@ -13,11 +13,15 @@ use tracing::error;
 
 use crate::compress_png::compress_png;
 use crate::error::RembgError;
+use crate::inpaint::hints::Hints;
+use crate::inpaint::masks::MaskMode;
+use crate::inpaint::{EraseOptions, Quality, erase_text as erase_text_image};
 use crate::options::RemovalOptions;
 use crate::rembg::rembg;
 use crate::server::state::AppState;
 use crate::server::types::{
-    ConfigResponse, ErrorResponse, ModelResponse, RemoveBgRequest, RemoveBgResponse,
+    ConfigResponse, EraseTextRequest, EraseTextResponse, ErrorResponse, ModelResponse,
+    RemoveBgRequest, RemoveBgResponse,
 };
 
 pub fn create_router(app_state: AppState) -> Router {
@@ -30,6 +34,7 @@ pub fn create_router(app_state: AppState) -> Router {
         .route("/healthz", axum::routing::get(healthz))
         .route("/api/auth/validate", axum::routing::get(validate_api_key))
         .route("/api/remove-bg", axum::routing::post(remove_bg))
+        .route("/api/erase-text", axum::routing::post(erase_text))
         .route("/api/config", axum::routing::get(get_config))
         .fallback_service(
             ServeDir::new("web/build").fallback(ServeFile::new("web/build/index.html")),
@@ -66,6 +71,11 @@ pub async fn get_config(state: State<AppState>) -> Json<ConfigResponse> {
         host: state.config.host.clone(),
         port: state.config.port,
         auth_required: state.config.auth_required,
+        inpaint_model: state
+            .inpaint_model
+            .try_lock()
+            .ok()
+            .and_then(|model| model.as_ref().map(|_| "loaded".to_string())),
     })
 }
 
@@ -166,6 +176,14 @@ pub async fn remove_bg(
         sticker: request_data.sticker.unwrap_or(false),
     };
 
+    {
+        let guard = state.model.lock().await;
+        if guard.missing {
+            return Err(AppError::ServiceUnavailable(
+                "This server has no background removal model".to_string(),
+            ));
+        }
+    }
     let default_model = state
         .config
         .model_path
@@ -338,6 +356,262 @@ pub async fn remove_bg(
     }
 }
 
+/// Erase the text the hints point at.
+///
+/// The form carries the image, and either the hints (JSON) or a ready mask
+/// (a PNG whose white pixels are to be erased). The answer is the clean
+/// image, or — with `includeMask` — a JSON document with the image and the
+/// mask as base64.
+#[axum::debug_handler]
+pub async fn erase_text(
+    state: State<AppState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Result<Response<Body>, AppError> {
+    require_api_key(&state, &headers)?;
+
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut file_name = "input.png".to_string();
+    let mut mask_bytes: Option<Vec<u8>> = None;
+    let mut hints_text: Option<String> = None;
+    let mut request_data = EraseTextRequest {
+        mode: None,
+        quality: None,
+        second_pass: None,
+        format: None,
+        include_mask: None,
+        compress: None,
+    };
+
+    while let Some(field) = multipart.next_field().await.map_err(|e| {
+        error!("Multipart error: {}", e);
+        AppError::BadRequest("Invalid multipart form data".to_string())
+    })? {
+        let name = field.name().map(|s| s.to_string());
+        let filename = field.file_name().map(|s| s.to_string());
+        let value = field.bytes().await.map_err(|e| {
+            error!("Field read error: {}", e);
+            AppError::BadRequest("Failed to read field".to_string())
+        })?;
+        match name.as_deref() {
+            Some("image" | "file") => {
+                file_bytes = Some(value.to_vec());
+                if let Some(name) = filename {
+                    file_name = name;
+                }
+            }
+            Some("mask") => mask_bytes = Some(value.to_vec()),
+            Some("hints") => hints_text = Some(String::from_utf8_lossy(&value).to_string()),
+            Some("mode") => {
+                request_data.mode = std::str::from_utf8(&value).ok().map(str::to_string);
+            }
+            Some("quality") => {
+                request_data.quality = std::str::from_utf8(&value).ok().map(str::to_string);
+            }
+            Some("secondPass" | "second_pass") => {
+                request_data.second_pass = std::str::from_utf8(&value)
+                    .ok()
+                    .and_then(|value| value.parse().ok());
+            }
+            Some("format") => {
+                request_data.format = std::str::from_utf8(&value).ok().map(str::to_lowercase);
+            }
+            Some("includeMask" | "include_mask") => {
+                request_data.include_mask = std::str::from_utf8(&value)
+                    .ok()
+                    .and_then(|value| value.parse().ok());
+            }
+            Some("compress") => {
+                request_data.compress = std::str::from_utf8(&value)
+                    .ok()
+                    .and_then(|value| value.parse().ok());
+            }
+            _ => {}
+        }
+    }
+
+    let file_bytes =
+        file_bytes.ok_or_else(|| AppError::BadRequest("No image file provided".to_string()))?;
+    let picture = image::load_from_memory(&file_bytes).map_err(|e| {
+        error!("Image load error: {}", e);
+        AppError::BadRequest("Invalid image file".to_string())
+    })?;
+    let canvas = picture.to_rgb8();
+
+    // Either the hints or the mask: one of them says what to erase.
+    let mask = match mask_bytes {
+        Some(bytes) => {
+            let mask = image::load_from_memory(&bytes)
+                .map_err(|_| AppError::BadRequest("Invalid mask image".to_string()))?
+                .to_luma8();
+            if mask.dimensions() != canvas.dimensions() {
+                return Err(AppError::BadRequest(
+                    "The mask must have the size of the image".to_string(),
+                ));
+            }
+            Some(mask)
+        }
+        None => None,
+    };
+    let hints = match hints_text {
+        Some(text) => Some(
+            Hints::from_json(&text)
+                .map_err(|error| AppError::BadRequest(format!("Invalid hints: {error}")))?,
+        ),
+        None => None,
+    };
+    if mask.is_none() && hints.is_none() {
+        return Err(AppError::BadRequest(
+            "Either hints or a mask is required".to_string(),
+        ));
+    }
+
+    let mode = match request_data.mode.as_deref() {
+        Some(value) => MaskMode::parse(value)
+            .ok_or_else(|| AppError::BadRequest(format!("Unknown mask mode: {value}")))?,
+        None => MaskMode::Chars,
+    };
+    let quality = match request_data.quality.as_deref() {
+        Some(value) => Quality::parse(value)
+            .ok_or_else(|| AppError::BadRequest(format!("Unknown quality: {value}")))?,
+        None => Quality::Full,
+    };
+    let options = EraseOptions {
+        mode,
+        quality,
+        second_pass: request_data.second_pass.unwrap_or(false),
+    };
+
+    let inpaint = state.inpaint_model.clone();
+    {
+        let guard = inpaint
+            .try_lock()
+            .map_err(|_| AppError::ServiceUnavailable("The eraser is busy".to_string()))?;
+        if guard.is_none() {
+            return Err(AppError::ServiceUnavailable(
+                "This server has no inpainting model".to_string(),
+            ));
+        }
+    }
+    let hints = hints.unwrap_or_default();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut guard = inpaint.blocking_lock();
+        let model = guard.as_mut().ok_or_else(|| {
+            RembgError::InvalidInput("this server has no inpainting model".to_string())
+        })?;
+        erase_text_image(Some(&mut *model), &canvas, &hints, &options)
+    })
+    .await
+    .map_err(|e| {
+        error!("Task join error: {}", e);
+        AppError::InternalServerError("Processing failed".to_string())
+    })?
+    .map_err(|e| {
+        error!("Erase text error: {}", e);
+        match e {
+            RembgError::InvalidInput(_) => AppError::BadRequest(e.to_string()),
+            RembgError::ModelNotFound(_) => AppError::NotFound(e.to_string()),
+            _ => AppError::InternalServerError(e.to_string()),
+        }
+    })?;
+
+    // A mask that came with the request is the one that was erased.
+    let erased_mask = mask.unwrap_or_else(|| result.mask.clone());
+
+    let output_format = request_data.format.as_deref().unwrap_or("png");
+    let compress = request_data.compress.unwrap_or(false);
+    let include_mask = request_data.include_mask.unwrap_or(false);
+
+    let (output_data, output_ext) = match output_format {
+        "jpeg" | "jpg" => {
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgb8(result.image.clone())
+                .write_to(
+                    &mut std::io::Cursor::new(&mut buf),
+                    image::ImageFormat::Jpeg,
+                )
+                .map_err(|_| AppError::InternalServerError("JPEG encoding failed".to_string()))?;
+            (buf, "jpg")
+        }
+        "webp" => {
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgb8(result.image.clone())
+                .write_to(
+                    &mut std::io::Cursor::new(&mut buf),
+                    image::ImageFormat::WebP,
+                )
+                .map_err(|_| AppError::InternalServerError("WebP encoding failed".to_string()))?;
+            (buf, "webp")
+        }
+        _ => {
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgb8(result.image.clone())
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .map_err(|_| AppError::InternalServerError("PNG encoding failed".to_string()))?;
+            let data = if compress {
+                let decoded = image::load_from_memory(&buf)
+                    .map_err(|_| AppError::InternalServerError("PNG decode failed".to_string()))?;
+                compress_png(&decoded).map_err(|_| {
+                    AppError::InternalServerError("PNG compression failed".to_string())
+                })?
+            } else {
+                buf
+            };
+            (data, "png")
+        }
+    };
+    let mime_type = match output_ext {
+        "jpg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => "image/png",
+    };
+    let stem = Path::new(&file_name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("output");
+    let output_filename = format!("{}-clean.{}", stem, output_ext);
+
+    if include_mask {
+        let mut mask_buf = Vec::new();
+        image::DynamicImage::ImageLuma8(erased_mask)
+            .write_to(
+                &mut std::io::Cursor::new(&mut mask_buf),
+                image::ImageFormat::Png,
+            )
+            .map_err(|_| AppError::InternalServerError("Mask encoding failed".to_string()))?;
+        let body = serde_json::to_vec(&EraseTextResponse {
+            image_data: BASE64.encode(output_data),
+            image_format: mime_type.to_string(),
+            filename: output_filename,
+            mask_data: Some(BASE64.encode(mask_buf)),
+            mask_format: Some("image/png".to_string()),
+            mask_filename: Some(format!("{stem}-mask.png")),
+            windows: result.windows,
+            model_calls: result.model_calls,
+            elapsed_ms: result.elapsed_ms,
+        })
+        .map_err(|_| AppError::InternalServerError("Response encoding failed".to_string()))?;
+        let mut response = Response::new(Body::from(body));
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            "application/json".parse().unwrap(),
+        );
+        Ok(response)
+    } else {
+        let mut headers = HeaderMap::new();
+        headers.insert(axum::http::header::CONTENT_TYPE, mime_type.parse().unwrap());
+        headers.insert(
+            axum::http::header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"", output_filename)
+                .parse()
+                .unwrap(),
+        );
+        let mut response = Response::new(Body::from(output_data));
+        *response.headers_mut() = headers;
+        Ok(response)
+    }
+}
+
 fn require_api_key(state: &AppState, headers: &HeaderMap) -> Result<(), AppError> {
     authorize(state.api_key.as_deref(), headers)
 }
@@ -395,6 +669,7 @@ pub enum AppError {
     BadRequest(String),
     NotFound(String),
     Unauthorized(String),
+    ServiceUnavailable(String),
     InternalServerError(String),
 }
 
@@ -404,6 +679,9 @@ impl IntoResponse for AppError {
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "bad_request", msg),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg),
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "unauthorized", msg),
+            AppError::ServiceUnavailable(msg) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "unavailable", msg)
+            }
             AppError::InternalServerError(msg) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", msg)
             }

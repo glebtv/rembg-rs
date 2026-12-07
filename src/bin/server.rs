@@ -8,14 +8,21 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(name = "rembg-server", about = "rembg-rs HTTP server")]
 struct Args {
-    #[arg(short, long, default_value = "u2net.onnx")]
-    model: PathBuf,
+    /// The background removal model. When the file is absent the server
+    /// answers the text removal task only.
+    #[arg(short, long)]
+    model: Option<PathBuf>,
 
     #[arg(short = 'H', long, default_value = "0.0.0.0")]
     host: String,
 
     #[arg(short, long, default_value_t = 8080)]
     port: u16,
+
+    /// The inpainting model of the text removal task (LaMa or MI-GAN).
+    /// Without it the server answers background removal only.
+    #[arg(long)]
+    inpaint_model: Option<PathBuf>,
 
     #[arg(long)]
     no_build: bool,
@@ -49,9 +56,17 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let api_key = args.api_key.or_else(|| std::env::var("REMBG_API_KEY").ok());
-    let app_state = AppState::new(args.model.clone(), args.host.clone(), args.port)
-        .await?
-        .with_api_key(api_key);
+    let app_state = AppState::new(
+        args.model
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("u2net.onnx")),
+        args.host.clone(),
+        args.port,
+    )
+    .await?
+    .with_inpaint_model(args.inpaint_model.clone())
+    .await?
+    .with_api_key(api_key);
 
     if app_state.config.auth_required {
         tracing::info!("API key authentication enabled");

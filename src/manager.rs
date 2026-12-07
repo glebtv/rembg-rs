@@ -174,7 +174,7 @@ impl ModelManager {
     }
 }
 
-fn ensure_onnxruntime_available() -> Result<(), RembgError> {
+pub(crate) fn ensure_onnxruntime_available() -> Result<(), RembgError> {
     let library = std::env::var_os("ORT_DYLIB_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(onnxruntime_library_name()));

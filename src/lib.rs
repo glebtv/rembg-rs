@@ -3,6 +3,7 @@ mod clean_sticker_border;
 pub mod cli;
 pub mod compress_png;
 pub mod error;
+pub mod inpaint;
 pub mod manager;
 pub mod models;
 pub mod options;

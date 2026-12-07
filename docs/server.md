@@ -53,6 +53,33 @@ API_KEY='your-secret' bin/test-api.sh
 
 `SERVER_URL` defaults to `http://127.0.0.1:8020`. Set `IMAGE_PATH` to process one image, `MODEL` to select a model ID returned by `/api/config`, and `FORMAT`, `THRESHOLD`, or `RESULT_DIR` to override their defaults.
 
+## The Text Removal Task
+
+The same binary answers a second task: it erases the text of a page under a
+mask and leaves everything else untouched. It needs an inpainting model
+(LaMa or MI-GAN) and is started with `--inpaint-model`:
+
+```bash
+cargo run --release --features server --bin rembg-server -- \
+  --host 127.0.0.1 --port 8021 \
+  --model models/u2net.onnx \
+  --inpaint-model models/lama_fp32.onnx \
+  --no-build
+```
+
+A server started with `--inpaint-model` answers `POST /api/erase-text` (see
+[rest-api.md](rest-api.md)). The background model is optional: when the file
+is absent the server serves the text removal task alone and answers
+`503` to `POST /api/remove-bg`.
+
+The command line does the same without a server:
+
+```bash
+cargo run --release --features cli --bin rembg-rs -- erase-text \
+  --input page.png --output clean.png \
+  --hints hints.json --model models/lama_fp32.onnx --mode chars
+```
+
 ## Direct Startup
 
 ```bash

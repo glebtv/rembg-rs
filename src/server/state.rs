@@ -1,3 +1,4 @@
+use crate::inpaint::model::InpaintModel;
 use crate::manager::ModelManager;
 use crate::models::models::ALL_MODELS;
 use crate::server::types::ServerConfig;
@@ -8,6 +9,10 @@ use std::time::Instant;
 #[derive(Clone)]
 pub struct AppState {
     pub model: Arc<tokio::sync::Mutex<ActiveModel>>,
+    /// The inpainting model of the text removal task, when this server was
+    /// started with one. It is a separate session from the background model:
+    /// the two tasks own their GPU memory apart.
+    pub inpaint_model: Arc<tokio::sync::Mutex<Option<InpaintModel>>>,
     pub available_models: Arc<Vec<AvailableModel>>,
     pub model_path: PathBuf,
     pub config: ServerConfig,
@@ -17,6 +22,9 @@ pub struct AppState {
 pub struct ActiveModel {
     pub manager: Option<ModelManager>,
     pub id: String,
+    /// The model is missing: this server was started for the text removal
+    /// task alone, and the background removal has nothing to load.
+    pub missing: bool,
 }
 
 #[derive(Clone)]
@@ -35,6 +43,32 @@ impl AppState {
     ) -> Result<Self, crate::error::RembgError> {
         let start = Instant::now();
         tracing::info!("Loading model: {:?}", model_path);
+
+        // A server that was started for the text removal task alone has no
+        // background model: the file is absent and the task says so.
+        if !model_path.is_file() {
+            tracing::warn!(
+                path = %model_path.display(),
+                "the background removal model is not on disk; this server answers the text removal task only"
+            );
+            return Ok(Self {
+                model: Arc::new(tokio::sync::Mutex::new(ActiveModel {
+                    manager: None,
+                    id: model_id(&model_path),
+                    missing: true,
+                })),
+                inpaint_model: Arc::new(tokio::sync::Mutex::new(None)),
+                available_models: Arc::new(Vec::new()),
+                config: ServerConfig {
+                    model_path: model_path.clone(),
+                    host,
+                    port,
+                    auth_required: false,
+                },
+                api_key: None,
+                model_path,
+            });
+        }
 
         let model = tokio::task::spawn_blocking({
             let path = model_path.clone();
@@ -61,7 +95,9 @@ impl AppState {
             model: Arc::new(tokio::sync::Mutex::new(ActiveModel {
                 manager: Some(model),
                 id: default_model,
+                missing: false,
             })),
+            inpaint_model: Arc::new(tokio::sync::Mutex::new(None)),
             available_models: Arc::new(available_models),
             config: ServerConfig {
                 model_path: model_path.clone(),
@@ -72,6 +108,27 @@ impl AppState {
             api_key: None,
             model_path,
         })
+    }
+
+    /// Attach an inpainting model: the server then answers `POST
+    /// /api/erase-text` as well.
+    pub async fn with_inpaint_model(
+        self,
+        path: Option<PathBuf>,
+    ) -> Result<Self, crate::error::RembgError> {
+        if let Some(path) = path {
+            let name = path.display().to_string();
+            let loaded = tokio::task::spawn_blocking(move || InpaintModel::from_file(&path))
+                .await
+                .map_err(|error| {
+                    crate::error::RembgError::InvalidInput(format!(
+                        "the inpainting model did not load: {error}"
+                    ))
+                })??;
+            tracing::info!(model = %name, contract = %loaded.describe(), "the inpainting model is loaded");
+            *self.inpaint_model.lock().await = Some(loaded);
+        }
+        Ok(self)
     }
 
     pub fn with_api_key(mut self, api_key: Option<String>) -> Self {

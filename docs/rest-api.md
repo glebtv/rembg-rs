@@ -141,3 +141,51 @@ Possible statuses include:
 | `400` | Missing/invalid multipart data or image |
 | `401` | Missing or invalid API key |
 | `500` | Model loading, inference, processing, or encoding failure |
+
+## `POST /api/erase-text`
+
+Erases the text the caller points at, and leaves every other pixel of the page
+alone. The server needs an inpainting model for this (`--inpaint-model`); a
+server without one answers `503`.
+
+### Fields
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `image` or `file` | file | required | PNG, JPEG, WebP |
+| `hints` | string (JSON) | — | The lines of text to erase |
+| `mask` | file (PNG) | — | A ready mask: white pixels are erased |
+| `mode` | string | `chars` | How the mask is built: `box`, `chars` or `stroke` |
+| `quality` | string | `full` | `flat` (the deterministic fill only, no model) or `full` |
+| `secondPass` or `second_pass` | boolean | `false` | A second pass over the same mask |
+| `format` | string | `png` | `png`, `jpeg`/`jpg`, or `webp` |
+| `includeMask` or `include_mask` | boolean | `false` | Include the erased mask in the answer |
+| `compress` | boolean | `false` | Compress PNG output |
+
+Either `hints` or `mask` is required; without both the answer is `400`.
+
+### The hints
+
+```json
+{
+  "width": 1280,
+  "height": 720,
+  "lines": [
+    { "text": "WHY NOW", "x": 96, "y": 64, "w": 320, "h": 48,
+      "color": "#ffffff",
+      "chars": [[96, 64, 120, 112], [120, 64, 144, 112]] }
+  ]
+}
+```
+
+Coordinates are pixels of the image. `chars` (the boxes of the characters) make
+the mask the tightest; `color` is the colour of the ink and lets the `stroke`
+mask separate the glyphs from the surface around them.
+
+### Response
+
+The same shape as `POST /api/remove-bg`: the image itself, or — with
+`includeMask=true` — a JSON document with `imageData`, `imageFormat`,
+`filename`, `maskData`, `maskFormat` and `maskFilename` as base64.
+
+Outside the mask the pixels are the original ones, byte for byte.

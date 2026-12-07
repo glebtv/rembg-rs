@@ -19,6 +19,13 @@ pub enum Commands {
     #[command(name = "remove-bg", about = "Remove background from an image")]
     RemoveBg(RemoveBgArgs),
 
+    /// Erase the text the hints point at, leaving the rest of the image alone
+    #[command(
+        name = "erase-text",
+        about = "Erase text from an image using OCR hints"
+    )]
+    EraseText(EraseTextArgs),
+
     /// Download and cache pre-trained models
     #[cfg(feature = "download")]
     #[command(
@@ -86,6 +93,65 @@ pub struct RemoveBgArgs {
         help = "Save the output without PNG quantization"
     )]
     pub no_compress: bool,
+}
+
+#[derive(Parser)]
+pub struct EraseTextArgs {
+    /// Input image file path
+    #[arg(short = 'i', long = "input", help = "Path to the input image file")]
+    pub input: PathBuf,
+
+    /// Output image file path
+    #[arg(
+        short = 'o',
+        long = "output",
+        help = "Path where the output image will be saved"
+    )]
+    pub output: PathBuf,
+
+    /// The inpainting model (ONNX format)
+    #[arg(
+        short = 'm',
+        long = "model",
+        default_value = "lama_fp32.onnx",
+        help = "Path to the inpainting ONNX model file"
+    )]
+    pub model: String,
+
+    /// The hints: a JSON file with the lines of text to erase
+    #[arg(short = 'H', long = "hints", help = "Path to the hints JSON file")]
+    pub hints: Option<PathBuf>,
+
+    /// A ready mask: a PNG whose white pixels are to be erased
+    #[arg(long = "mask", help = "Path to the mask PNG file")]
+    pub mask: Option<PathBuf>,
+
+    /// How the mask is built: box, chars or stroke
+    #[arg(
+        long = "mode",
+        default_value = "chars",
+        help = "Mask mode: box, chars, stroke"
+    )]
+    pub mode: String,
+
+    /// How much work is done: flat (no model) or full
+    #[arg(long = "quality", default_value = "full", help = "Quality: flat, full")]
+    pub quality: String,
+
+    /// A second pass over the same mask
+    #[arg(
+        long = "second-pass",
+        help = "Run the model once more over the same mask"
+    )]
+    pub second_pass: bool,
+
+    /// Save the erased mask as a separate file
+    #[arg(
+        short = 's',
+        long = "save-mask",
+        help = "Save the mask as a separate grayscale image alongside the output"
+    )]
+    pub save_mask: bool,
 }
 
 #[derive(Parser)]
