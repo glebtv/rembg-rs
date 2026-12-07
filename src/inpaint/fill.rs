@@ -442,7 +442,9 @@ pub fn hint_band(width: u32, height: u32, lines: &[crate::inpaint::hints::HintLi
 /// The colour of the ink on the page: the mean of the pixels inside the line
 /// boxes.
 pub fn page_ink(image: &RgbImage, lines: &[crate::inpaint::hints::HintLine]) -> [f32; 3] {
-    let boxes = crate::inpaint::masks::box_mask(image, lines, 0);
+    // Цвет букв берём по коробкам символов: коробка строки может быть уже
+    // самих символов.
+    let boxes = crate::inpaint::masks::chars_mask(image, lines, 0);
     let mut sum = [0.0f32; 3];
     let mut count = 0.0f32;
     for (x, y, pixel) in image.enumerate_pixels() {

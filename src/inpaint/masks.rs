@@ -46,6 +46,19 @@ impl MaskMode {
     }
 }
 
+/// The boxes a line really occupies.
+///
+/// The recogniser gives two shapes: the box of the line and the boxes of its
+/// characters. They do not always agree — a detector can return a narrow strip
+/// where the characters are wide — and the *characters* are the truth: the
+/// mask is built from them, and the windows must cover them.
+pub fn effective_boxes(line: &HintLine) -> Vec<[f64; 4]> {
+    if line.chars.is_empty() {
+        return vec![[line.x, line.y, line.x + line.w, line.y + line.h]];
+    }
+    line.chars.to_vec()
+}
+
 /// Build the mask of the given lines over an image of the given size.
 pub fn build_mask(image: &RgbImage, lines: &[HintLine], mode: MaskMode) -> GrayImage {
     match mode {

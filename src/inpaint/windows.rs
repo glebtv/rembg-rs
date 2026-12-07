@@ -6,6 +6,7 @@
 //! a strip of pixels.
 
 use crate::inpaint::hints::HintLine;
+use crate::inpaint::masks::effective_boxes;
 
 /// A window of the page: `x`, `y`, `width`, `height`.
 pub type Window = (u32, u32, u32, u32);
@@ -24,14 +25,18 @@ pub fn windows(
     margin_max: i32,
 ) -> Vec<Window> {
     let (width, height) = (width as i32, height as i32);
+    // Окно обязано накрывать маску целиком, а окно строится по коробкам
+    // символов: коробка строки у распознавателя иногда уже и уже, чем сами
+    // символы, и тогда часть текста осталась бы за окном.
     let mut boxes: Vec<(i32, i32, i32, i32)> = lines
         .iter()
-        .map(|line| {
+        .flat_map(effective_boxes)
+        .map(|box_| {
             (
-                (line.x as i32 - gap).max(0),
-                (line.y as i32 - gap).max(0),
-                ((line.x + line.w) as i32 + gap).min(width),
-                ((line.y + line.h) as i32 + gap).min(height),
+                (box_[0] as i32 - gap).max(0),
+                (box_[1] as i32 - gap).max(0),
+                (box_[2] as i32 + gap).min(width),
+                (box_[3] as i32 + gap).min(height),
             )
         })
         .collect();
