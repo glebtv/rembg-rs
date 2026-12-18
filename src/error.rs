@@ -95,8 +95,8 @@ impl From<png::EncodingError> for RembgError {
     }
 }
 
-impl From<imagequant::liq_error> for RembgError {
-    fn from(err: imagequant::liq_error) -> Self {
+impl From<libimgquant::Error> for RembgError {
+    fn from(err: libimgquant::Error) -> Self {
         RembgError::InvalidInput(err.to_string())
     }
 }

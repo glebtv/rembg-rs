@@ -23,6 +23,25 @@ jobs:
       - name: Test without model inference
         run: cargo test --all-features
 
+  # Dependency license audit — the estate-wide cargo-deny gate (same pattern as
+  # the aichaos/rs-backup/platform .gitlab-ci.yml dependency-audit jobs), in
+  # GitHub Actions form. All four checks are blocking: the graph is clean as of
+  # 2026-12-18, when the GPL-3 `imagequant` crate (libimagequant 2.5+) was
+  # replaced by `libimgquant` (BSD-2-Clause). See deny.toml for the policy;
+  # do not weaken it to make a build pass — fix the graph.
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Audit licenses, bans, sources, advisories
+        run: cargo deny --locked check licenses bans sources advisories
+
   web:
     runs-on: ubuntu-latest
     defaults:

@@ -28,6 +28,7 @@
   - `cargo fmt --all -- --check`
   - `cargo clippy --all-features --all-targets -- -D warnings`
   - `cargo test --all-features`
+  - `cargo deny --locked check licenses bans sources advisories` (config in `deny.toml`; the license gate that keeps copyleft crates like the old GPL-3 `imagequant` out of the graph)
   - `npm --prefix web ci`
   - `npm --prefix web run build`
 - `cargo test --all-features <test-name>` runs a focused Rust test. Standard tests do not perform inference because both integration suites are `#[ignore]`.
