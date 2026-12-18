@@ -26,7 +26,7 @@ required-features = ["server"]
 [features]
 default = []
 cli = []
-server = ["dep:axum", "dep:tokio", "dep:tower-http", "dep:mime_guess", "dep:tracing", "dep:tracing-subscriber", "dep:futures-util", "dep:base64"]
+server = ["dep:axum", "dep:tokio", "dep:tower-http", "dep:mime_guess", "dep:tracing-subscriber", "dep:futures-util", "dep:base64"]
 download = ["dep:ureq", "dep:md-5", "dep:sha2"]
 
 [dependencies]
@@ -61,7 +61,8 @@ tower-http = { version = "0.6", features = ["fs", "cors"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }
 mime_guess = { version = "2.0", optional = true }
-tracing = { version = "0.1", optional = true }
+# Used unconditionally by the library (manager, inpaint), not only by the server.
+tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 futures-util = { version = "0.3", optional = true }
 base64 = { version = "0.22", optional = true }
