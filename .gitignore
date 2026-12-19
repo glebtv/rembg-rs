@@ -26,3 +26,6 @@ test_input/
 test_output/
 examples/input/
 examples/output/
+
+# Local Pi agent session artifacts
+.pi/
